@@ -1479,7 +1479,7 @@ impl CompletionsMenu {
                             .get(string_match.candidate_id)
                             .and_then(Option::as_ref)
                             .unwrap_or(&query);
-                        Some(query.as_str())
+                        query.as_str()
                     },
                     snippet_sort_order,
                     &completions_ref,
@@ -1538,7 +1538,7 @@ impl CompletionsMenu {
 
     pub fn sort_string_matches<'query>(
         matches: Vec<StringMatch>,
-        query_for_match: impl Fn(&StringMatch) -> Option<&'query str>,
+        query_for_match: impl Fn(&StringMatch) -> &'query str,
         snippet_sort_order: SnippetSortOrder,
         completions: &[Completion],
     ) -> Vec<StringMatch> {
@@ -1579,7 +1579,8 @@ impl CompletionsMenu {
             let (sort_kind, sort_label) = completion.sort_key();
             let query = query_for_match(string_match);
             let query_start_lower = query
-                .and_then(|query| query.chars().next())
+                .chars()
+                .next()
                 .and_then(|character| character.to_lowercase().next());
 
             let score = string_match.score;
@@ -1607,12 +1608,9 @@ impl CompletionsMenu {
                     SnippetSortOrder::None => Reverse(0),
                 };
                 let sort_positions = string_match.positions.clone();
-                let sort_exact_case_matches = Reverse(exact_case_match_count(
-                    query.unwrap_or_default(),
-                    string_match,
-                ));
+                let sort_exact_case_matches = Reverse(exact_case_match_count(query, string_match));
                 // This exact matching won't work for multi-word snippets, but it's fine
-                let sort_exact = Reverse(if Some(completion.filter_text()) == query {
+                let sort_exact = Reverse(if completion.filter_text() == query {
                     1
                 } else {
                     0
