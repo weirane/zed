@@ -1385,16 +1385,18 @@ impl CompletionsMenu {
                         }
                         None => default_query.clone(),
                     };
-                    (query_for_batch, candidates)
+                    (*query_start, query_for_batch, candidates)
                 })
+                .collect_vec();
+            let queries_by_match_start = queries_and_candidates
+                .iter()
+                .map(|(query_start, query, _)| (*query_start, query.clone()))
                 .collect_vec();
 
             let mut filter_match_results = vec![];
             let mut label_match_results =
                 std::iter::repeat_n(None, label_match_candidates.len()).collect::<Box<[_]>>();
-            let mut filter_match_queries =
-                std::iter::repeat_n(None, label_match_candidates.len()).collect::<Box<[_]>>();
-            for (query, match_candidates) in queries_and_candidates {
+            for (_, query, match_candidates) in queries_and_candidates {
                 let smart_case = query.chars().any(|character| character.is_uppercase());
                 let filter_matches = fuzzy::match_strings(
                     &match_candidates,
@@ -1406,13 +1408,6 @@ impl CompletionsMenu {
                     background_executor.clone(),
                 )
                 .await;
-                for filter_match in &filter_matches {
-                    if let Some(filter_match_query) =
-                        filter_match_queries.get_mut(filter_match.candidate_id)
-                    {
-                        *filter_match_query = Some(query.clone());
-                    }
-                }
                 if query.is_empty() {
                     filter_match_results.extend(filter_matches);
                     continue;
@@ -1456,7 +1451,7 @@ impl CompletionsMenu {
                     filter_matches: filter_match_results,
                     label_matches: label_match_results,
                 },
-                filter_match_queries,
+                queries_by_match_start,
             )
         });
 
@@ -1464,7 +1459,7 @@ impl CompletionsMenu {
         let sort_completions = self.sort_completions;
         let snippet_sort_order = self.snippet_sort_order;
         cx.foreground_executor().spawn(async move {
-            let (mut results, filter_match_queries) = matches_task.await;
+            let (mut results, queries_by_match_start) = matches_task.await;
 
             let completions_ref = completions.borrow();
 
@@ -1475,11 +1470,13 @@ impl CompletionsMenu {
                 results.filter_matches = Self::sort_string_matches(
                     results.filter_matches,
                     |string_match| {
-                        let query = filter_match_queries
+                        let match_start = completions_ref
                             .get(string_match.candidate_id)
-                            .and_then(Option::as_ref)
-                            .unwrap_or(&query);
-                        query.as_str()
+                            .and_then(|completion| completion.match_start);
+                        queries_by_match_start
+                            .iter()
+                            .find(|(query_start, _)| *query_start == match_start)
+                            .map_or(query.as_str(), |(_, query)| query.as_str())
                     },
                     snippet_sort_order,
                     &completions_ref,
