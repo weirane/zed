@@ -1388,14 +1388,18 @@ impl CompletionsMenu {
                         }
                         None => default_query.clone(),
                     };
-                    (query_for_batch, candidates)
+                    (*query_start, query_for_batch, candidates)
                 })
+                .collect_vec();
+            let queries_by_match_start = queries_and_candidates
+                .iter()
+                .map(|(query_start, query, _)| (*query_start, query.clone()))
                 .collect_vec();
 
             let mut filter_match_results = vec![];
             let mut label_match_results =
                 std::iter::repeat_n(None, label_match_candidates.len()).collect::<Box<[_]>>();
-            for (query, match_candidates) in queries_and_candidates {
+            for (_, query, match_candidates) in queries_and_candidates {
                 let smart_case = query.chars().any(|character| character.is_uppercase());
                 let filter_matches = fuzzy::match_strings(
                     &match_candidates,
@@ -1445,24 +1449,38 @@ impl CompletionsMenu {
                 }
                 filter_match_results.extend(filter_matches);
             }
-            CompletionMatchResults {
-                filter_matches: filter_match_results,
-                label_matches: label_match_results,
-            }
+            (
+                CompletionMatchResults {
+                    filter_matches: filter_match_results,
+                    label_matches: label_match_results,
+                },
+                queries_by_match_start,
+            )
         });
 
         let completions = self.completions.clone();
         let sort_completions = self.sort_completions;
         let snippet_sort_order = self.snippet_sort_order;
         cx.foreground_executor().spawn(async move {
-            let mut results = matches_task.await;
+            let (mut results, queries_by_match_start) = matches_task.await;
 
             let completions_ref = completions.borrow();
 
             if sort_completions {
+                // Completions with their own match start, like snippets, were
+                // filtered with the text from that start rather than `query`,
+                // so they must be sorted against that same text.
                 results.filter_matches = Self::sort_string_matches(
                     results.filter_matches,
-                    Some(&query), // used for non-snippets only
+                    |string_match| {
+                        let match_start = completions_ref
+                            .get(string_match.candidate_id)
+                            .and_then(|completion| completion.match_start);
+                        queries_by_match_start
+                            .iter()
+                            .find(|(query_start, _)| *query_start == match_start)
+                            .map_or(query.as_str(), |(_, query)| query.as_str())
+                    },
                     snippet_sort_order,
                     &completions_ref,
                 );
@@ -1518,9 +1536,9 @@ impl CompletionsMenu {
         self.handle_selection_changed(provider.as_deref(), window, cx);
     }
 
-    pub fn sort_string_matches(
+    pub fn sort_string_matches<'query>(
         matches: Vec<StringMatch>,
-        query: Option<&str>,
+        query_for_match: impl Fn(&StringMatch) -> &'query str,
         snippet_sort_order: SnippetSortOrder,
         completions: &[Completion],
     ) -> Vec<StringMatch> {
@@ -1543,11 +1561,6 @@ impl CompletionsMenu {
             },
         }
 
-        let query_start_lower = query
-            .as_ref()
-            .and_then(|q| q.chars().next())
-            .and_then(|c| c.to_lowercase().next());
-
         if snippet_sort_order == SnippetSortOrder::None {
             matches
                 .retain(|string_match| !completions[string_match.candidate_id].is_snippet_kind());
@@ -1564,6 +1577,11 @@ impl CompletionsMenu {
             };
 
             let (sort_kind, sort_label) = completion.sort_key();
+            let query = query_for_match(string_match);
+            let query_start_lower = query
+                .chars()
+                .next()
+                .and_then(|character| character.to_lowercase().next());
 
             let score = string_match.score;
             let sort_score = Reverse(OrderedFloat(score));
@@ -1590,12 +1608,9 @@ impl CompletionsMenu {
                     SnippetSortOrder::None => Reverse(0),
                 };
                 let sort_positions = string_match.positions.clone();
-                let sort_exact_case_matches = Reverse(exact_case_match_count(
-                    query.unwrap_or_default(),
-                    string_match,
-                ));
+                let sort_exact_case_matches = Reverse(exact_case_match_count(query, string_match));
                 // This exact matching won't work for multi-word snippets, but it's fine
-                let sort_exact = Reverse(if Some(completion.filter_text()) == query {
+                let sort_exact = Reverse(if completion.filter_text() == query {
                     1
                 } else {
                     0
